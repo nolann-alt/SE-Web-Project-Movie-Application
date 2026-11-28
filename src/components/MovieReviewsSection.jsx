@@ -1,3 +1,5 @@
+const MAX_REVIEW_COMMENT_LENGTH = 1000;
+
 export default function MovieReviewsSection({
   reviews,
   existingReview,
@@ -38,8 +40,17 @@ export default function MovieReviewsSection({
             <input type="range" min="1" max="10" value={rating} onChange={(event) => setRating(Number(event.target.value))} className="mt-2 w-full accent-sky-400" />
           </label>
           <label className="block text-xs text-slate-400">
-            Comment (optional)
-            <textarea value={reviewText} onChange={(event) => setReviewText(event.target.value)} rows="4" className="mt-1.5 w-full resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm leading-6 text-white outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-400/15" />
+            <span className="flex items-center justify-between gap-2">
+              <span>Comment (optional, max 1,000 characters)</span>
+              <span>{reviewText.length}/{MAX_REVIEW_COMMENT_LENGTH}</span>
+            </span>
+            <textarea
+              value={reviewText}
+              onChange={(event) => setReviewText(event.target.value)}
+              maxLength={MAX_REVIEW_COMMENT_LENGTH}
+              rows="4"
+              className="mt-1.5 w-full resize-none rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm leading-6 text-white outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-400/15"
+            />
           </label>
           <button type="submit" disabled={isSubmittingReview} className="w-full rounded-xl bg-sky-500 py-3 text-sm font-bold shadow-[0_10px_25px_rgba(14,165,233,0.18)] transition hover:-translate-y-0.5 hover:bg-sky-400 disabled:cursor-wait disabled:opacity-60">{isSubmittingReview ? "Saving..." : existingReview ? "Update Rating" : "Submit Rating"}</button>
           {existingReview && (

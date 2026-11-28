@@ -18,7 +18,9 @@ npm run dev
 4. In Supabase URL Configuration, allow your local URL (`http://localhost:5173`) and deployed app URL.
 5. Add the project URL and publishable/anon key to `.env` as `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 
-The review table is shared between users. Row Level Security lets everyone read reviews and restricts insert, update, and delete to the signed-in owner. Usernames are unique regardless of capitalization; they can be chosen at sign-up or changed from the profile menu. Never put a Supabase service-role key in the frontend.
+All `VITE_` variables are included in the browser bundle and are visible to website visitors. Use only public client credentials; never put service-role keys, passwords, or other privileged secrets in them.
+
+The review table is shared between users. Row Level Security lets everyone read reviews and restricts insert, update, and delete to the signed-in owner. Review comments are limited to 1,000 characters in both the form and database. Usernames are unique regardless of capitalization; they can be chosen at sign-up or changed from the profile menu. Never put a Supabase service-role key in the frontend.
 
 ## TMDB API key
 

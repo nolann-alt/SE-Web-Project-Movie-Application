@@ -9,6 +9,34 @@ create table if not exists public.movie_reviews (
   unique (movie_id, user_id)
 );
 
+do $$
+declare
+  oversized_review_count bigint;
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'movie_reviews_comment_length_check'
+      and conrelid = 'public.movie_reviews'::regclass
+  ) then
+    select count(*)
+    into oversized_review_count
+    from public.movie_reviews
+    where char_length(comment) > 1000;
+
+    if oversized_review_count > 0 then
+      raise exception
+        'Cannot add the 1000-character review limit: % existing reviews exceed it. Shorten those comments and rerun this schema.',
+        oversized_review_count;
+    end if;
+
+    alter table public.movie_reviews
+      add constraint movie_reviews_comment_length_check
+      check (char_length(comment) <= 1000);
+  end if;
+end;
+$$;
+
 create table if not exists public.profiles (
   user_id uuid primary key references auth.users (id) on delete cascade,
   username text not null check (username ~ '^[A-Za-z0-9_]{3,40}$'),
@@ -138,7 +166,27 @@ create policy "Users can delete their own movie reviews"
   using (auth.uid() = user_id);
 
 grant select on public.movie_reviews to anon, authenticated;
-grant insert, update, delete on public.movie_reviews to authenticated;
+revoke insert, update on public.movie_reviews from public, anon, authenticated;
+grant insert (movie_id, user_id, author, rating, comment)
+  on public.movie_reviews to authenticated;
+grant update (movie_id, user_id, author, rating, comment)
+  on public.movie_reviews to authenticated;
+grant delete on public.movie_reviews to authenticated;
 
 grant select on public.profiles to anon, authenticated;
 grant update on public.profiles to authenticated;
+
+-- Verification: both queries should return zero/false for protected fields.
+select count(*) as overlong_review_count
+from public.movie_reviews
+where char_length(comment) > 1000;
+
+select
+  has_column_privilege('authenticated', 'public.movie_reviews', 'id', 'INSERT')
+    as can_insert_id,
+  has_column_privilege('authenticated', 'public.movie_reviews', 'id', 'UPDATE')
+    as can_update_id,
+  has_column_privilege('authenticated', 'public.movie_reviews', 'created_at', 'INSERT')
+    as can_insert_created_at,
+  has_column_privilege('authenticated', 'public.movie_reviews', 'created_at', 'UPDATE')
+    as can_update_created_at;
