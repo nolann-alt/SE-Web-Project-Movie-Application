@@ -1,6 +1,6 @@
 # Project Status
 
-Last updated: 2026-11-27
+Last updated: 2026-11-28
 
 ## Current stage
 
@@ -15,13 +15,14 @@ FilmSphere is a feature-rich React movie application. The main browsing, account
 - Manage favorites and a watchlist.
 - Read and submit community movie reviews and ratings.
 - Run the app with Vite; unit tests, lint, and production build scripts are available.
+- Gate GitHub Pages deployment on passing tests and lint before building.
 
 ## Configuration and deployment
 
 - TMDB requires `VITE_TMDB_API_KEY`.
 - Supabase requires `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`; the database setup is documented in the README and `supabase/schema.sql`.
 - `.env.example` lists the required variables with empty values. Keep real credentials in the ignored `.env` file and never commit them.
-- `.github/workflows/deploy.yml` builds and deploys to GitHub Pages when changes are pushed to `main`.
+- `.github/workflows/deploy.yml` runs `npm test` and `npm run lint` before building and deploying to GitHub Pages on pushes to `main`. A failed check prevents artifact upload and deployment.
 - A deployment attempt on 2026-11-25 failed at the GitHub Pages deployment-creation step with HTTP 500. A later deployment check has been completed.
 
 ## Next steps
