@@ -7,6 +7,34 @@ export function mergeUniqueMovies(pages) {
   });
 }
 
+export function getCategoriesWithStableMovieOwnership(
+  categories,
+  categoryOrder,
+  shouldIncludeMovie,
+) {
+  const usedMovieIds = new Set();
+  const categoriesById = new Map();
+
+  for (const category of categories) {
+    const movies = [];
+
+    for (const movie of category.movies) {
+      if (usedMovieIds.has(movie.id) || !shouldIncludeMovie(movie)) continue;
+      usedMovieIds.add(movie.id);
+      movies.push(movie);
+      if (movies.length === 20) break;
+    }
+
+    if (movies.length > 0) {
+      categoriesById.set(category.id, { ...category, movies });
+    }
+  }
+
+  return categoryOrder
+    .map((categoryId) => categoriesById.get(categoryId))
+    .filter(Boolean);
+}
+
 export function selectAvailableReplacementMovies(pages, category, categories) {
   const usedByOtherCategories = new Set(
     categories

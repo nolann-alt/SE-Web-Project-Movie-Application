@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { searchMovies, isAbortError } from "./api/tmdb";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { getMovieDetails, searchMovies, isAbortError } from "./api/tmdb";
 import Navbar from "./components/Navbar";
 import Hero from "./components/Hero";
 import FilterSidebar from "./components/FilterSidebar";
@@ -12,13 +12,69 @@ import {
 } from "./services/movieCategories";
 import { getMovieReviewRatingSummaries } from "./services/movieLists";
 import { createLatestRequest } from "./utils/latestRequest";
+import { getCategoriesWithStableMovieOwnership } from "./utils/movieCategoryUtils";
+import { filterMovies, movieMatchesFilters } from "./utils/movieFilters";
+import {
+  DEFAULT_MOVIE_FILTERS,
+  loadMovieFilters,
+  saveMovieFilters,
+} from "./utils/movieFilterStorage";
 import { calculateMovieRating } from "./utils/movieRating";
+
+function createRequestLimiter(limit) {
+  let activeRequests = 0;
+  const queue = [];
+
+  return (request) =>
+    new Promise((resolve, reject) => {
+      const start = () => {
+        activeRequests += 1;
+        Promise.resolve()
+          .then(request)
+          .then(resolve, reject)
+          .finally(() => {
+            activeRequests -= 1;
+            queue.shift()?.();
+          });
+      };
+
+      if (activeRequests < limit) start();
+      else queue.push(start);
+    });
+}
+
+function getMovieRuntime(movieId, runtimeRequests, requestLimiter) {
+  const id = String(movieId);
+  let request = runtimeRequests.current.get(id);
+  if (!request) {
+    request = requestLimiter.current(() => getMovieDetails(movieId))
+      .then((details) => ({
+        id,
+        runtime: details.runtime || null,
+      }))
+      .catch(() => ({
+        id,
+        runtime: null,
+        failed: true,
+      }));
+    runtimeRequests.current.set(id, request);
+  }
+  return request;
+}
 
 export default function App() {
   const searchRequests = useRef(null);
   if (!searchRequests.current) searchRequests.current = createLatestRequest();
+  const runtimeRequests = useRef(new Map());
+  const runtimeRequestLimiter = useRef(null);
+  if (!runtimeRequestLimiter.current) {
+    runtimeRequestLimiter.current = createRequestLimiter(5);
+  }
   const [categories, setCategories] = useState([]);
   const [searchMoviesFound, setSearchMoviesFound] = useState(null);
+  const [movieRuntimes, setMovieRuntimes] = useState({});
+  const [durationLoading, setDurationLoading] = useState(false);
+  const [durationError, setDurationError] = useState("");
   const [communityRatings, setCommunityRatings] = useState({});
   const [communityRatingError, setCommunityRatingError] = useState("");
   const [error, setError] = useState("");
@@ -32,10 +88,22 @@ export default function App() {
     "now-playing",
     "trending",
   ]);
-  const [sortBy, setSortBy] = useState("vote_average");
+  const [filters, setFilters] = useState(loadMovieFilters);
   const [reloadPages, setReloadPages] = useState({});
 
   useEffect(() => () => searchRequests.current.cancel(), []);
+
+  useEffect(() => {
+    saveMovieFilters(filters);
+  }, [filters]);
+
+  function handleFilterChange(filterName, value) {
+    setFilters((current) => ({
+      ...DEFAULT_MOVIE_FILTERS,
+      ...current,
+      [filterName]: value,
+    }));
+  }
 
   useEffect(() => {
     loadInitialMovieCategories()
@@ -145,42 +213,55 @@ export default function App() {
     });
   }
 
-  function sortMovies(movies) {
-    return [...movies].sort((a, b) => {
-      if (sortBy === "title") {
-        return (a.title || "").localeCompare(b.title || "");
-      }
-      if (sortBy === "release_date") {
-        return (b.release_date || "").localeCompare(a.release_date || "");
-      }
-      const bRating = calculateMovieRating(
-        b,
-        communityRatings[String(b.id)],
-      ).average || 0;
-      const aRating = calculateMovieRating(
-        a,
-        communityRatings[String(a.id)],
-      ).average || 0;
-      return bRating - aRating;
-    });
-  }
-
   function reloadCategory(category) {
     const currentIndex = category.reloadPage || reloadPages[category.id] || 3;
     const startPage = currentIndex + 1;
     loadCategoryReplacements(category, categories, startPage)
-      .then(({ candidates, nextPage }) => {
-        if (category.id === "now-playing" && candidates.length === 0) {
+      .then(async ({ candidates, nextPage }) => {
+        let candidateRuntimes = movieRuntimes;
+        if (hasDurationFilter) {
+          const yearMatches = filterMovies(
+            candidates,
+            { ...filters, minDuration: "", maxDuration: "" },
+            {},
+          );
+          const runtimeResults = await Promise.all(
+            yearMatches.map((movie) =>
+              getMovieRuntime(
+                movie.id,
+                runtimeRequests,
+                runtimeRequestLimiter,
+              ),
+            ),
+          );
+          candidateRuntimes = {
+            ...movieRuntimes,
+            ...Object.fromEntries(
+              runtimeResults.map(({ id, runtime }) => [id, runtime]),
+            ),
+          };
+          setMovieRuntimes(candidateRuntimes);
+          if (runtimeResults.some((result) => result.failed)) {
+            setDurationError("Unable to load the duration of some movies.");
+          }
+        }
+
+        const matchingCandidates = filterMovies(
+          candidates,
+          filters,
+          candidateRuntimes,
+        );
+        if (category.id === "now-playing" && matchingCandidates.length === 0) {
           return;
         }
 
-        if (candidates.length > 0) {
+        if (matchingCandidates.length > 0) {
           setCategories((current) =>
             current.map((item) =>
               item.id === category.id
                 ? {
                     ...item,
-                    movies: candidates.slice(0, 20),
+                    movies: matchingCandidates.slice(0, 20),
                     reloadPage: nextPage,
                   }
                 : item
@@ -195,32 +276,91 @@ export default function App() {
       .catch(() => setError("Unable to reload this category."));
   }
 
-  const orderedCategories = categoryOrder
-    .map((categoryId) => categories.find((category) => category.id === categoryId))
-    .filter(
-      (category) =>
-        category &&
-        (
-          ["popular", "now-playing", "trending"].includes(category.id) ||
-          selectedCategories.includes(category.id)
-        )
+  const activeCategories = categories.filter(
+    (category) =>
+      ["popular", "now-playing", "trending"].includes(category.id) ||
+      selectedCategories.includes(category.id),
+  );
+  const deduplicatedCategories = getCategoriesWithStableMovieOwnership(
+    activeCategories,
+    categoryOrder,
+    (movie) => movieMatchesFilters(movie, filters, movieRuntimes),
+  );
+
+  const runtimeCandidates = useMemo(() => {
+    const movies = [
+      ...categories.flatMap((category) => category.movies),
+      ...(searchMoviesFound?.movies || []),
+    ];
+    return [...new Map(movies.map((movie) => [String(movie.id), movie])).values()];
+  }, [categories, searchMoviesFound]);
+
+  const hasDurationFilter =
+    filters.minDuration !== "" || filters.maxDuration !== "";
+
+  useEffect(() => {
+    if (!hasDurationFilter) {
+      setDurationLoading(false);
+      setDurationError("");
+      return undefined;
+    }
+
+    const candidates = filterMovies(
+      runtimeCandidates,
+      { ...filters, minDuration: "", maxDuration: "" },
+      {},
     );
+    const pendingRequests = candidates
+      .filter((movie) => movieRuntimes[String(movie.id)] === undefined)
+      .map((movie) =>
+        getMovieRuntime(movie.id, runtimeRequests, runtimeRequestLimiter),
+      );
 
-  const usedMovieIds = new Set();
-  const deduplicatedCategories = orderedCategories
-    .map((category) => {
-      const uniqueMovies = [];
+    if (pendingRequests.length === 0) {
+      setDurationLoading(false);
+      return undefined;
+    }
 
-      for (const movie of category.movies) {
-        if (usedMovieIds.has(movie.id)) continue;
-        usedMovieIds.add(movie.id);
-        uniqueMovies.push(movie);
-        if (uniqueMovies.length === 20) break;
+    let isActive = true;
+    setDurationLoading(true);
+    setDurationError("");
+    Promise.all(pendingRequests).then((results) => {
+      if (!isActive) return;
+      setMovieRuntimes((current) => ({
+        ...current,
+        ...Object.fromEntries(
+          results.map(({ id, runtime }) => [id, runtime]),
+        ),
+      }));
+      if (results.some((result) => result.failed)) {
+        setDurationError("Unable to load the duration of some movies.");
       }
+      setDurationLoading(false);
+    });
 
-      return { ...category, movies: uniqueMovies };
-    })
+    return () => {
+      isActive = false;
+    };
+  }, [
+    filters.maxDuration,
+    filters.maxYear,
+    filters.minDuration,
+    filters.minYear,
+    hasDurationFilter,
+    movieRuntimes,
+    runtimeCandidates,
+  ]);
+
+  const filteredSearchMovies = searchMoviesFound
+    ? filterMovies(searchMoviesFound.movies, filters, movieRuntimes)
+    : [];
+  const filteredCategories = deduplicatedCategories
+    .map((category) => ({
+      ...category,
+      movies: filterMovies(category.movies, filters, movieRuntimes),
+    }))
     .filter((category) => category.movies.length > 0);
+  const hasActiveFilter = Object.values(filters).some((value) => value !== "");
 
   return (
     <div className="min-h-screen bg-slate-900 text-white">
@@ -241,12 +381,22 @@ export default function App() {
                 { id: "trending", title: "Trending This Week" },
               ]}
           onMoveCategory={handleMoveCategory}
-          sortBy={sortBy}
-          onSortChange={setSortBy}
+          filters={filters}
+          onFilterChange={handleFilterChange}
         />
 
         <section data-movie-content className="min-w-0 flex-1">
           {error && <p className="mb-4 text-sm text-red-300">{error}</p>}
+          {durationError && (
+            <p role="alert" className="mb-4 text-sm text-red-300">
+              {durationError}
+            </p>
+          )}
+          {durationLoading && (
+            <p className="mb-4 text-sm text-slate-400">
+              Loading movie durations...
+            </p>
+          )}
           {communityRatingError && (
             <p role="alert" className="mb-4 text-sm text-amber-300">
               {communityRatingError}
@@ -258,9 +408,9 @@ export default function App() {
               <h2 className="mb-4 text-xl font-bold">
                 Search results for "{searchMoviesFound.query}"
               </h2>
-              {searchMoviesFound.movies.length > 0 ? (
+              {filteredSearchMovies.length > 0 ? (
                 <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-                  {sortMovies(searchMoviesFound.movies).map((movie) => (
+                  {filteredSearchMovies.map((movie) => (
                     <MovieCard
                       key={movie.id}
                       movie={movie}
@@ -269,7 +419,11 @@ export default function App() {
                   ))}
                 </div>
               ) : (
-                <p className="text-slate-400">No movies found.</p>
+                <p className="text-slate-400">
+                  {searchMoviesFound.movies.length === 0
+                    ? "No movies found."
+                    : "No movies match these filters."}
+                </p>
               )}
             </div>
           ) : (
@@ -277,11 +431,15 @@ export default function App() {
               {categories.length === 0 && !error && (
                 <p className="text-slate-400">Loading movies...</p>
               )}
-              {deduplicatedCategories.length === 0 ? (
+              {deduplicatedCategories.length === 0 && !hasActiveFilter ? (
                 <p className="rounded-xl border border-slate-700 bg-slate-800/40 p-6 text-slate-400">
                   Select at least one category to display movies.
                 </p>
-              ) : deduplicatedCategories.map((category) => (
+              ) : filteredCategories.length === 0 ? (
+                <p className="rounded-xl border border-slate-700 bg-slate-800/40 p-6 text-slate-400">
+                  No movies match these filters.
+                </p>
+              ) : filteredCategories.map((category) => (
                   <section
                     key={category.id}
                     className="relative rounded-2xl border border-slate-700/70 bg-gradient-to-br from-slate-800/80 to-slate-900/60 p-3 shadow-[0_12px_40px_rgba(2,6,23,0.22)] backdrop-blur-sm"
@@ -314,7 +472,7 @@ export default function App() {
                       </button>
                     </div>
                     <div className="category-scroll relative isolate flex gap-4 overflow-x-auto px-1 pb-1">
-                      {sortMovies(category.movies).slice(0, 20).map((movie) => (
+                      {category.movies.slice(0, 20).map((movie) => (
                         <MovieCard
                           key={movie.id}
                           movie={movie}
